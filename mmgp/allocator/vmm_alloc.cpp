@@ -250,6 +250,16 @@ thread_local bool long_lived = false;
 thread_local bool weights_scope = false;  // vmm_weights_scope: this thread's next ordinary allocations are model weights (see Device::weights)
 thread_local char thread_tag;  // its address identifies the calling thread: a warmup routes the allocations of its own thread only
 
+// A disposable eager tensor between replays can use an existing hole in a graph arena.
+// Only scratch_empty opts in, on the caller's device, thread and stream.
+struct ScratchPools {
+    int device = -1;
+    CUstream stream = nullptr;
+    const unsigned long long* ids = nullptr;  // borrowed from scratch_empty for the duration of its synchronous allocation
+    size_t count = 0;
+};
+thread_local ScratchPools scratch;
+
 struct Range {
     CUdeviceptr va = 0;
     size_t size = 0;  // chunks * chunk size
@@ -392,6 +402,7 @@ struct Device {
     int64_t mark_peak = 0;  // peak of the allocated memory since vmm_mark_reset, apart from the peaks torch.cuda.reset_peak_memory_stats resets
     int64_t weights = 0;     // live ordinary allocations made in weights scopes (vmm_weights_scope): the models' weights
     int64_t probe_peak = 0;  // peak of the allocated memory but the weights since vmm_probe_reset: a second phase, independent of the first one's users
+    int64_t work_peak = 0;   // the same since vmm_work_reset: a third phase, the working memory of the model a shared-memory GPU runs (mmgp offload)
     int64_t recoveries = 0;  // allocations that found the VRAM short: they waited for other streams or synchronized the device to reuse memory
     unsigned long long small_seen = 0, mid_seen = 0;  // reserved sizes of the driver pools at the last check, to notice their growth
     std::unordered_map<CUdeviceptr, Spilled> live_spilled;
@@ -721,6 +732,7 @@ void count(Device& d, int64_t delta) {
     d.peak_allocated = std::max(d.peak_allocated, d.allocated);
     d.mark_peak = std::max(d.mark_peak, d.allocated);
     d.probe_peak = std::max(d.probe_peak, d.allocated - d.weights);
+    d.work_peak = std::max(d.work_peak, d.allocated - d.weights);
 }
 
 void mark_weight(Device& d, CUdeviceptr ptr, int64_t size) {  // an allocation of a weights scope, already in Device::weights
@@ -1218,12 +1230,12 @@ bool pool_chunk_available(const Pool& pool, const PoolArena& arena, size_t index
     return use.refs ? use.mapping == mapping : !chunk_reserved_elsewhere(use, stream, mapping);
 }
 
-CUdeviceptr pool_arena_fit(Pool& pool, const PoolArena& arena, CUdeviceptr start, size_t bytes, size_t size, CUstream stream) {
+CUdeviceptr pool_arena_fit(Pool& pool, const PoolArena& arena, CUdeviceptr start, size_t bytes, size_t size, CUstream stream, bool mapped_only = false) {
     CUdeviceptr end = start + bytes, candidate = start;
     for (CUdeviceptr at = start; at < end;) {
         size_t index = (at - arena.va) / chunk_size;
         CUdeviceptr next = std::min(end, arena.va + (index + 1) * chunk_size);
-        if (!pool_chunk_available(pool, arena, index, stream)) candidate = next;
+        if ((mapped_only && !arena.chunks[index]) || !pool_chunk_available(pool, arena, index, stream)) candidate = next;
         else if (next - candidate >= size) {
             CUdeviceptr reserved = reserved_until(pool.reserved, candidate, candidate + size, stream);
             if (!reserved) return candidate;
@@ -1535,7 +1547,11 @@ void* alloc_pool_large(Device& d, const MempoolId& id, size_t size, CUstream str
 }
 
 
-void* alloc_pool(Device& d, const MempoolId& id, size_t size, CUstream stream) {
+void* alloc_pool(Device& d, const MempoolId& id, size_t size, CUstream stream, bool reuse_only = false) {
+    if (reuse_only) {
+        auto it = d.pools.find(id);
+        if (it == d.pools.end() || it->second.suspended || it->second.weights || it->second.ordinary || size >= large_threshold) return nullptr;
+    }
     Pool& pool = d.pools[id];
     if (pool.suspended && !resume_pool(d, pool, id, stream)) return nullptr;  // its new chunks first, at the addresses its graphs use
     for (size_t i = 0; i < pool.pending.size();) {
@@ -1550,14 +1566,21 @@ void* alloc_pool(Device& d, const MempoolId& id, size_t size, CUstream stream) {
     PoolFree& free_set = small ? pool.free_small : pool.free_large;
     PoolArena& arena = pool.arenas[small ? 0 : 1];
     CUdeviceptr dptr = 0, block_start = 0;
-    for (auto fit = free_set.lower_bound({size, 0}); fit != free_set.end(); ++fit) {
-        dptr = pool_arena_fit(pool, arena, fit->second, fit->first, size, stream);
-        if (!dptr) continue;
-        block_start = fit->second;
-        free_set.erase(fit);
-        break;
+    // Lending ordinary chunks leaves virtual holes in the free list. A smaller virtual fit can need new
+    // physical memory even while a larger mapped fit is idle. Prefer a backed fit before remapping a hole.
+    bool gaps = pool.ordinary && arena.mapped.size() < arena.chunks.size() && !pool.available_chunks.empty();
+    auto first = free_set.lower_bound({size, 0});
+    for (int mapped = gaps; mapped >= 0 && !dptr; --mapped) {
+        for (auto fit = first; fit != free_set.end(); ++fit) {
+            dptr = pool_arena_fit(pool, arena, fit->second, fit->first, size, stream, mapped != 0);
+            if (!dptr) continue;
+            block_start = fit->second;
+            free_set.erase(fit);
+            break;
+        }
     }
     if (!dptr) {
+        if (reuse_only) return nullptr;
         auto tail = pool.blocks.lower_bound(arena.va + arena.size);
         size_t available = 0;
         if (tail != pool.blocks.begin()) {
@@ -2184,6 +2207,10 @@ void* planned_graph_allocation(Device& d, const MempoolId& id, size_t size, CUst
     return alloc_pool(d, id, size, stream);
 }
 
+EXPORT void vmm_scratch_pools(int device, CUstream stream, const unsigned long long* ids, size_t count) {
+    scratch = {device, stream, ids, count};
+}
+
 EXPORT void* vmm_alloc(size_t size, int device, CUstream stream) {
     if (size == 0) return nullptr;
     if (long_lived) stream = nullptr;
@@ -2212,7 +2239,18 @@ EXPORT void* vmm_alloc(size_t size, int device, CUstream stream) {
         auto alias = capture_stream_aliases.find(stream);
         if (alias != capture_stream_aliases.end()) stream = alias->second;
     }
-    bool to_pool = phase != 0;
+    if (!phase && device == scratch.device && stream == scratch.stream && !weights_scope && !long_lived &&
+            !in_pressure_callback && d.captures.empty() && size >= ordinary_threshold) {
+        for (size_t i = 0; i < scratch.count; ++i) {
+            MempoolId id{scratch.ids[2 * i], scratch.ids[2 * i + 1]};
+            ptr = alloc_pool(d, id, size, stream, true);
+            if (ptr) {
+                pool_id = id;
+                break;
+            }
+        }
+    }
+    bool to_pool = phase != 0 || ptr;
     // A warmup runs eagerly: while no capture records, its allocations get the recoveries of ordinary ones (the memory the device has
     // finished with, then what the application frees), and its pool spills into system RAM only after them, as ordinary allocations do.
     // A capture's take only memory that needs neither: a capture that runs short ends, and is made again once the memory is freed.
@@ -2225,7 +2263,7 @@ EXPORT void* vmm_alloc(size_t size, int device, CUstream stream) {
         pool_spill_later = false;
         return p;
     };
-    ptr = allocate(false);
+    if (!ptr) ptr = allocate(false);
     if (!ptr && to_pool && eager) {  // as alloc_ordinary_shared's recovery: what the device has finished with goes back to the driver
         ++d.recoveries;
         cu.CtxSynchronize();
@@ -2762,7 +2800,12 @@ EXPORT int vmm_pool_resume(int device, unsigned long long first, unsigned long l
     int64_t freed = callback(d.pools.at(id).chunks.size() * chunk_size, device);
     in_pressure_callback = false;
     guard.lock();
-    return freed > 0 && resume_pool(d, d.pools.at(id), id, stream);
+    if (freed <= 0) return 0;
+    if (resume_pool(d, d.pools.at(id), id, stream)) return 1;
+    // what the application freed (ordinary blocks) went to the caches of ordinary allocations: a pool maps memory of its own
+    cu.CtxSynchronize();
+    release_cached_memory(d);
+    return resume_pool(d, d.pools.at(id), id, stream);
 }
 
 bool map_held(Device& d, CUdeviceptr va) {  // the memory of a suspended (or new) held buffer, at its addresses
@@ -2824,7 +2867,12 @@ bool map_held_recovering(std::unique_lock<std::mutex>& guard, Device& d, CUdevic
     int64_t freed = callback(size, device);
     in_pressure_callback = false;
     guard.lock();
-    return freed > 0 && attempt();
+    if (freed <= 0) return false;
+    if (attempt()) return true;
+    // what the application freed (ordinary blocks) went to the caches of ordinary allocations: a held buffer maps memory of its own
+    cu.CtxSynchronize();
+    release_cached_memory(d);
+    return attempt();
 }
 
 EXPORT void* vmm_held_alloc(size_t size, int device, int weight) {  // a held buffer of size bytes, mapped; null when VRAM has no room
@@ -3167,6 +3215,18 @@ EXPORT int64_t vmm_probe_peak(int device) {
     std::lock_guard<std::mutex> guard(lock);
     auto found = devices.find(device);
     return found == devices.end() ? 0 : found->second.probe_peak;
+}
+
+EXPORT void vmm_work_reset(int device) {  // starts a phase whose peak of allocated memory but the weights vmm_work_peak returns, apart from the others
+    std::lock_guard<std::mutex> guard(lock);
+    auto found = devices.find(device);
+    if (found != devices.end()) found->second.work_peak = found->second.allocated - found->second.weights;
+}
+
+EXPORT int64_t vmm_work_peak(int device) {
+    std::lock_guard<std::mutex> guard(lock);
+    auto found = devices.find(device);
+    return found == devices.end() ? 0 : found->second.work_peak;
 }
 
 EXPORT int64_t vmm_probe_now(int device) {  // the allocated memory but the weights, as vmm_probe_peak counts it

@@ -135,6 +135,19 @@ def _has_zscale(path, mtime_ns):
     return probe.returncode == 0 and b"Filter zscale" in probe.stdout.splitlines()
 
 
+
+@lru_cache(maxsize=16)
+def _passthrough_option(path, mtime_ns):
+    # -fps_mode arrived with FFmpeg 5.1: FFmpeg 4 (the system FFmpeg of Ubuntu 22.04, which WanGP uses on Linux) only knows -vsync, which
+    # later releases deprecate. An unknown option fails at once, before any decoding.
+    probe = subprocess.run([path, "-hide_banner", "-v", "error", "-f", "lavfi", "-i", "nullsrc=s=16x16:d=0.04", "-fps_mode", "passthrough", "-f", "null", "-"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    return "-fps_mode" if probe.returncode == 0 else "-vsync"
+
+
+def frame_passthrough_args(ffmpeg_path):
+    """The options of this FFmpeg that keep the decoded frames as they come (none dropped or repeated)."""
+    return [_passthrough_option(ffmpeg_path, os.stat(ffmpeg_path).st_mtime_ns), "passthrough"]
+
 def resolve_hdr_ffmpeg():
     checked = {}
     for path in _hdr_ffmpeg_candidates():
@@ -542,7 +555,7 @@ def _decode_contiguous_video_frames_ffmpeg(video_path, start_frame, max_frames, 
     if len(video_filter) > 0:
         cmd += ["-vf", video_filter]
     out_pix_fmt = "gbrpf32le" if hdr_linear else "rgb24"
-    cmd += ["-fps_mode", "passthrough", "-frames:v", str(requested_frames), "-f", "rawvideo", "-pix_fmt", out_pix_fmt, "pipe:1"]
+    cmd += [*frame_passthrough_args(ffmpeg_path), "-frames:v", str(requested_frames), "-f", "rawvideo", "-pix_fmt", out_pix_fmt, "pipe:1"]
     process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=10**7)
     frame_bytes = metadata["display_width"] * metadata["display_height"] * 3 * (4 if hdr_linear else 1)
     frame_dtype = np.float32 if hdr_linear else np.uint8
@@ -625,7 +638,7 @@ def decode_video_frame_indices_ffmpeg(video_path, frame_indices, bridge="torch",
         cmd += ["-ss", f"{float(metadata.get('start_time') or 0.0) + (actual_start / fps_float):.12g}"]
     cmd += ["-i", decode_path, "-an", "-sn", "-vf", video_filter]
     out_pix_fmt = "gbrpf32le" if hdr_linear else "rgb24"
-    cmd += ["-fps_mode", "passthrough", "-frames:v", str(len(unique_indices)), "-f", "rawvideo", "-pix_fmt", out_pix_fmt, "pipe:1"]
+    cmd += [*frame_passthrough_args(ffmpeg_path), "-frames:v", str(len(unique_indices)), "-f", "rawvideo", "-pix_fmt", out_pix_fmt, "pipe:1"]
     process = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=10**7)
     frame_bytes = metadata["display_width"] * metadata["display_height"] * 3 * (4 if hdr_linear else 1)
     frame_dtype = np.float32 if hdr_linear else np.uint8
@@ -667,8 +680,15 @@ def decode_video_frame_indices_ffmpeg(video_path, frame_indices, bridge="torch",
 
 
 def _read_rate(metadata, target_fps):
-    """The rate a video's frames are counted at when read at target_fps. Read at its own rate, rounded or real, it keeps every frame: 23.976 at 24 or at 23.976."""
-    return float(target_fps) if abs(float(metadata["fps_float"] or 0) - float(target_fps)) < 0.1 else metadata["fps"] if metadata["fps"] > 0 else max(1, int(round(metadata["fps_float"] or 0)))
+    """The rate a video's frames are counted at when read at target_fps. Read at its own rate, rounded or real, it keeps every frame: 23.976 at 24 or at 23.976.
+    A rate within 0.2 % of an integer (NTSC's 1000 / 1001: 23.976, 29.97, 59.94) counts as that integer, any other as it is: a 12.5 fps video read
+    as 12 fps would fall behind by a frame every two seconds."""
+    real = float(metadata["fps_float"] or 0)
+    if abs(real - float(target_fps)) < 0.1:
+        return float(target_fps)
+    if real <= 0:
+        return max(1, metadata["fps"])
+    return float(round(real)) if abs(real - round(real)) <= real * 0.002 else real
 
 
 def _frames_read(metadata, frame_count, target_fps):

@@ -37,6 +37,7 @@ OOM_ERROR_TORCH_VERSIONS = ((2, 6), (2, 15))
 _oom_error = None  # the companion library, kept loaded while the allocator may call it
 _pressure_callback = None  # the ctypes callback, kept alive while the library may call it
 _warmup = threading.local()
+_scratch = threading.local()
 _warmup_callbacks = []
 
 
@@ -96,9 +97,9 @@ def install(mode="vmm", large_mb=256, chunk_mb=32, spill=False):
     lib.vmm_reset_peaks.argtypes = (ctypes.c_int,)
     lib.vmm_set_pressure_callback.argtypes = (_PRESSURE_CALLBACK,)
     lib.vmm_set_vram_limit.argtypes = (ctypes.c_int64,)
-    for name in ("vmm_mark_reset", "vmm_mark_peak", "vmm_probe_reset", "vmm_probe_peak", "vmm_probe_now", "vmm_weights", "vmm_room", "vmm_weights_scope"):
+    for name in ("vmm_mark_reset", "vmm_mark_peak", "vmm_probe_reset", "vmm_probe_peak", "vmm_work_reset", "vmm_work_peak", "vmm_probe_now", "vmm_weights", "vmm_room", "vmm_weights_scope"):
         getattr(lib, name).argtypes = (ctypes.c_int,)
-    lib.vmm_mark_peak.restype = lib.vmm_probe_peak.restype = lib.vmm_probe_now.restype = lib.vmm_weights.restype = lib.vmm_room.restype = ctypes.c_int64
+    lib.vmm_mark_peak.restype = lib.vmm_probe_peak.restype = lib.vmm_work_peak.restype = lib.vmm_probe_now.restype = lib.vmm_weights.restype = lib.vmm_room.restype = ctypes.c_int64
     lib.vmm_weights_scope.restype = ctypes.c_int
     lib.vmm_gpu_memory.argtypes = (ctypes.c_int, ctypes.POINTER(ctypes.c_int64))
     lib.vmm_configure(large_mb << 20, chunk_mb << 20, 3 if spill else 0)  # spill modes: pinned system RAM, then the driver's allocation
@@ -139,6 +140,9 @@ def install(mode="vmm", large_mb=256, chunk_mb=32, spill=False):
     lib.vmm_graph_storage_overlaps.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int)
     lib.vmm_graph_storage_overlaps.restype = ctypes.c_int
     lib.vmm_pool_live.argtypes = (ctypes.c_int, ctypes.c_ulonglong, ctypes.c_ulonglong)
+    if hasattr(lib, "vmm_scratch_pools"):
+        lib.vmm_scratch_pools.argtypes = (ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulonglong), ctypes.c_size_t)
+        lib.vmm_scratch_pools.restype = None
     lib.vmm_pool_blocks.argtypes = (ctypes.c_int, ctypes.c_ulonglong, ctypes.c_ulonglong, ctypes.POINTER(ctypes.c_ulonglong), ctypes.POINTER(ctypes.c_int64), ctypes.c_int64)
     lib.vmm_pool_blocks.restype = ctypes.c_int64
     lib.vmm_held_alloc.argtypes = (ctypes.c_size_t, ctypes.c_int, ctypes.c_int)
@@ -264,14 +268,53 @@ def end_failed_captures():
         _lib.vmm_drop_captures(*tokens[-1])
 
 
+_lasting_pools = {}  # device index -> pools of graphs kept for the process that hold no buffer and run no library (lasting_pool)
+
+
 def no_graphs(device=None):
-    """No CUDA graph exists on this device: each one holds its pool. Only this allocator knows, so False under any other."""
-    return active == "vmm" and not _lib.vmm_graph_pools(_device_index(device))
+    """No CUDA graph exists on this device but those kept for the process (lasting_pool): each one holds its pool. Only this allocator
+    knows, so False under any other."""
+    index = _device_index(device)
+    return active == "vmm" and _lib.vmm_graph_pools(index) <= _lasting_pools.get(index, 0)
+
+
+def lasting_pool(device=None):
+    """A graph kept for the whole process that holds no buffer in its pool and runs no library (no workspace at a captured address), e.g.
+    cuda_graphs.anchor_generator_state's: no_graphs leaves its pool out, or the releases waiting for no graph would never come."""
+    index = _device_index(device)
+    _lasting_pools[index] = _lasting_pools.get(index, 0) + 1
 
 
 def pool_live(pool, device=None):
     """Number of allocations alive in a graph pool."""
     return _lib.vmm_pool_live(_device_index(device), *pool)
+
+
+@contextlib.contextmanager
+def scratch_pools(pools):
+    """Offer idle graph arenas to scratch_empty on this thread and stream. The caller serializes their replays with the stage."""
+    previous = getattr(_scratch, "targets", None)
+    _scratch.targets = None
+    try:
+        if pools and active == "vmm" and hasattr(_lib, "vmm_scratch_pools"):
+            device = torch.cuda.current_device()
+            ids = (ctypes.c_ulonglong * (2 * len(pools)))(*(part for pool in pools for part in pool))
+            _scratch.targets = device, torch.cuda.current_stream(device).cuda_stream, ids, len(pools)
+        yield
+    finally:
+        _scratch.targets = previous
+
+
+def scratch_empty(*args, **kwargs):
+    """torch.empty for a disposable activation. Only a declared scratch stage can borrow memory. No cache or return value may retain it."""
+    targets = getattr(_scratch, "targets", None)
+    if targets is None:
+        return torch.empty(*args, **kwargs)
+    try:
+        _lib.vmm_scratch_pools(*targets)
+        return torch.empty(*args, **kwargs)
+    finally:
+        _lib.vmm_scratch_pools(-1, None, None, 0)
 
 
 @contextlib.contextmanager
@@ -587,6 +630,16 @@ def probe_reset(device=None):
 
 def probe_peak(device=None):
     return _lib.vmm_probe_peak(_device_index(device))
+
+
+def work_reset(device=None):
+    """Starts a phase whose peak of allocated memory work_peak returns, the weights left out as by probe_peak: a third phase, independent of
+    mark_reset's and probe_reset's, the working memory of the model a shared-memory GPU runs (offload._fill_vram's free VRAM)."""
+    _lib.vmm_work_reset(_device_index(device))
+
+
+def work_peak(device=None):
+    return _lib.vmm_work_peak(_device_index(device))
 
 
 def probe_now(device=None):

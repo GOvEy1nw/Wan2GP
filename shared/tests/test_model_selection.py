@@ -24,7 +24,7 @@ def model_family(model_type, for_ui=False):
 def load_helpers():
     # Load the real selection functions without importing Gradio or starting inference.
     tree = ast.parse((ROOT / "shared/model_dropdowns.py").read_text(encoding="utf-8"))
-    names = {"parse_model_selection", "expand_model_selection", "get_dropdown_model_types", "generate_dropdown_model_list"}
+    names = {"parse_model_selection", "expand_model_selection", "get_dropdown_model_types", "_selector_parent", "generate_dropdown_model_list"}
     nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
     namespace = {"INVERT_MODEL_SELECTION_CONFIG_KEY": "invert_model_selection"}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "shared/model_dropdowns.py", "exec"), namespace)

@@ -126,7 +126,9 @@ def get_cuda_arch_versions():
     cuda_archs = []
     for i in range(torch.cuda.device_count()):
         major, minor = torch.cuda.get_device_capability(i)
-        cuda_archs.append(f"sm{major}{minor}")
+        # RTX Spark (sm_121) has GeForce Blackwell's instructions: the sm120 paths (Triton kernels compiled for it; SageGP's sm_120a cubins
+        # check for 12.0 themselves)
+        cuda_archs.append("sm120" if (major, minor) == (12, 1) else f"sm{major}{minor}")
     return cuda_archs
 
 
@@ -490,6 +492,9 @@ def _pad_dim(x_list, settings):
     padded = settings.get("padded_dim")
     if padded is not None and x_list[0].shape[-1] != padded:
         x_list[0] = F.pad(x_list[0], (0, padded - x_list[0].shape[-1]))
+
+
+fused_round_cosine = True
 
 
 def fused_warp_query(q, rope, norm, settings, **options):
