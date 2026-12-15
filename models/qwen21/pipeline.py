@@ -415,7 +415,10 @@ class Qwen21Pipeline(QwenImage21Pipeline):
                 noise = combine(positive, negative, guide_scale, timestep)
                 if dwd:  # the head is linear: its tiles combine as the predictions would
                     if callback:
-                        callback(i, latents.transpose(1, 2).reshape(batch_size, 64, height // 16, width // 16).transpose(0, 1), False)
+                        # DWD emits pixels, so keep the last clean Tiny VAE preview and report progress only.
+                        preview = None if getattr(callback, "tiny_vae", False) else latents.transpose(1, 2).reshape(batch_size, 64, height // 16, width // 16).transpose(0, 1)
+                        callback(i, preview, False)
+                        del preview
                     break
                 preview_latents = None
                 if callback and getattr(callback, "tiny_vae", False):

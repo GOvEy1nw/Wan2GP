@@ -3819,7 +3819,7 @@ refresh_model_defs()
 transformer_types = []
 for model_entry in dict.fromkeys(map(retired_model_selection, server_config.get("transformer_types", []))):
     model_level, model_key = model_dropdowns.parse_model_selection(model_entry)
-    if get_model_def(model_key) is None if model_level == 3 else len(model_dropdowns.expand_model_selection([model_entry], displayed_model_types, get_parent_model_type, get_model_family)) == 0:
+    if get_model_def(model_key) is None if model_level == 3 else len(model_dropdowns.expand_model_selection([model_entry], displayed_model_types, get_parent_model_type, get_model_family, get_model_def=get_model_def)) == 0:
         print(f"Model '{model_entry}' is missing. Either install it in the finetune folder or remove this model from key 'transformer_types' in {CONFIG_FILENAME}")
     else:
         transformer_types.append(model_entry)
@@ -3832,11 +3832,11 @@ if args.advanced: advanced = True
 
 if transformer_type != None and not transformer_type in model_types and not transformer_type in models_def: transformer_type = None
 if server_config.get(model_dropdowns.INVERT_MODEL_SELECTION_CONFIG_KEY, False):
-    selected_model_types = model_dropdowns.expand_model_selection(transformer_types, displayed_model_types, get_parent_model_type, get_model_family, inverted=True)
+    selected_model_types = model_dropdowns.expand_model_selection(transformer_types, displayed_model_types, get_parent_model_type, get_model_family, inverted=True, get_model_def=get_model_def)
     if transformer_type not in selected_model_types:
         transformer_type = selected_model_types[0] if len(selected_model_types) > 0 else "t2v"
 elif transformer_type == None:
-    selected_model_types = model_dropdowns.expand_model_selection(transformer_types, displayed_model_types, get_parent_model_type, get_model_family)
+    selected_model_types = model_dropdowns.expand_model_selection(transformer_types, displayed_model_types, get_parent_model_type, get_model_family, get_model_def=get_model_def)
     transformer_type = selected_model_types[0] if len(selected_model_types) > 0 else "t2v"
 
 transformer_quantization =server_config.get("transformer_quantization", "int8")
