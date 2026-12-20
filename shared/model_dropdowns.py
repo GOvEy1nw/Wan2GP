@@ -130,8 +130,9 @@ def expand_model_selection(selection, model_types, get_parent_model_type, get_mo
         if level == 3:
             expanded.append(key)
         elif level == 1:
-            # a family: its group in the selector, or the handler's family (3D models are grouped by goal since 2026-10-29)
-            expanded += [model_type for model_type in model_types if key in (get_model_family(model_type, for_ui=True), get_model_family(model_type))]
+            # Hide only the visible family folder; a handler can span several UI families.
+            # Keep handler-family aliases for existing inclusion lists.
+            expanded += [model_type for model_type in model_types if key == get_model_family(model_type, for_ui=True) or (not inverted and key == get_model_family(model_type))]
         elif get_model_def is not None:
             expanded += [model_type for model_type in model_types if _selector_parent(deps, model_type) == key]
         else:

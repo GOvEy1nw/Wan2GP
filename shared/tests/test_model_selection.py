@@ -1,5 +1,6 @@
 # Copyright (c) 2026 DeepBeepMeep - part of WanGP, WanGP Community License 2.0 (see LICENSE.txt)
 import ast
+from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -26,9 +27,10 @@ def load_helpers():
     tree = ast.parse((ROOT / "shared/model_dropdowns.py").read_text(encoding="utf-8"))
     names = {"parse_model_selection", "expand_model_selection", "get_dropdown_model_types", "_selector_parent", "generate_dropdown_model_list",
              "get_model_output_filter_for_model_type", "_main_outputs_for_model_type", "_get_model_defs_by_type",
-             "_record_main_outputs", "_model_output_filter_from_outputs"}
+             "_record_main_outputs", "_model_output_filter_from_outputs", "compact_name", "create_models_hierarchy",
+             "get_sorted_dropdown", "get_family_dropdown_model_types", "change_model_family", "change_model_base_types"}
     nodes = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names]
-    namespace = {"INVERT_MODEL_SELECTION_CONFIG_KEY": "invert_model_selection", "SimpleNamespace": SimpleNamespace}
+    namespace = {"INVERT_MODEL_SELECTION_CONFIG_KEY": "invert_model_selection", "SimpleNamespace": SimpleNamespace, "defaultdict": defaultdict}
     namespace.update({f"MODEL_OUTPUT_FILTER_{kind.upper()}": kind for kind in ("video", "world", "image", "audio", "3d")})
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "shared/model_dropdowns.py", "exec"), namespace)
     return SimpleNamespace(**namespace)
@@ -75,6 +77,58 @@ class ModelSelectionTests(unittest.TestCase):
 
     def test_all_models_can_be_hidden(self):
         self.assertEqual(self.helpers.get_dropdown_model_types(make_deps(MODEL_TYPES, True)), [])
+
+    def test_inverted_family_does_not_hide_other_displayed_families(self):
+        deps = make_deps(["1:wan"], True)
+        deps.get_model_family = lambda model_type, for_ui=False: (
+            "wan2_2" if for_ui and model_type == "new_wan_finetune" else model_family(model_type)
+        )
+        self.assertEqual(self.helpers.get_dropdown_model_types(deps), MODEL_TYPES[2:])
+        # Existing inclusion lists can still name the handler family.
+        deps.server_config["invert_model_selection"] = False
+        self.assertEqual(self.helpers.get_dropdown_model_types(deps), MODEL_TYPES[:3] + ["image"])
+
+    def test_hidden_base_keeps_finetunes_in_selected_family_navigable(self):
+        deps = make_deps(["t2v"], True, current="new_wan_finetune")
+        deps.get_model_family = lambda model_type, for_ui=False: (
+            "wan2_2" if for_ui and model_type in MODEL_TYPES[1:3] else model_family(model_type)
+        )
+        deps.families_infos = {"wan": (0, "Wan"), "wan2_2": (1, "Wan 2.2"), "flux": (2, "Flux"), "new": (3, "New")}
+        deps.get_model_name = lambda model_type: model_type.replace("_", " ")
+        self.helpers.generate_dropdown_model_list.__globals__.update(
+            gr=SimpleNamespace(Dropdown=lambda **kwargs: kwargs, update=lambda **kwargs: kwargs),
+            get_model_output_filter=lambda *args: "video",
+            get_filtered_dropdown_model_types=lambda deps, *args: self.helpers.get_dropdown_model_types(deps),
+            get_model_download_status_maps=lambda *args: ({}, {}),
+            decorate_dropdown_choices_with_status=lambda choices, statuses: choices,
+            decorate_finetune_dropdown_choices=lambda deps, choices: choices,
+        )
+        self.helpers.debug_model_selector_event = lambda *args, **kwargs: None
+        self.helpers.get_model_output_filter = lambda *args: "video"
+        state = {"model_type": "image", "last_model_per_type": {"t2v": "t2v"},
+                 "last_model_per_family": {"wan2_2": "t2v"}}
+        family_target = self.helpers.change_model_family(deps, state, "wan2_2", target_only=True)
+        dropdowns = self.helpers.generate_dropdown_model_list(deps, family_target, state)
+        self.assertEqual(dropdowns[0]["value"], "wan2_2")
+        self.assertEqual(dropdowns[1]["value"], "t2v")
+        self.assertEqual({value for _, value in dropdowns[2]["choices"]}, set(MODEL_TYPES[1:3]))
+
+        tree = ast.parse((ROOT / "wgp.py").read_text(encoding="utf-8"))
+        callback = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "change_model_base_types_target")
+        namespace = dict(gr=SimpleNamespace(SelectData=SimpleNamespace), model_dropdowns=self.helpers,
+                         _get_dropdown_deps=lambda: deps, _model_choice_target_value=lambda target: target)
+        exec(compile(ast.Module(body=[callback], type_ignores=[]), "wgp.py", "exec"), namespace)
+        # Exercise the real event binding too, so dropping the selected-family input regresses this test.
+        binding = next(node for node in ast.walk(tree) if isinstance(node, ast.Call)
+                       and isinstance(node.func, ast.Attribute) and node.func.attr == "select"
+                       and isinstance(node.func.value, ast.Name) and node.func.value.id == "model_base_type_choice")
+        namespace.update(state=state, model_family="wan2_2", model_choice_target=None,
+                         model_base_type_choice=SimpleNamespace(select=lambda fn, inputs, **kwargs: fn(*inputs, SimpleNamespace(value="t2v"))))
+        target = eval(compile(ast.Expression(body=binding), "wgp.py", "eval"), namespace)
+        self.assertIn(target, MODEL_TYPES[1:3])
+        base_updates = self.helpers.change_model_base_types(deps, state, "wan2_2", "t2v")
+        self.assertEqual(base_updates[1]["value"], target)
+        self.assertEqual({value for _, value in base_updates[1]["choices"]}, set(MODEL_TYPES[1:3]))
 
     def test_startup_avoids_hidden_saved_or_default_model(self):
         tree = ast.parse((ROOT / "wgp.py").read_text(encoding="utf-8"))
