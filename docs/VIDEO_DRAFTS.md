@@ -4,7 +4,7 @@ A draft is a completed first pass of a two-phase video. WanGP saves a playable p
 
 ## Use in WanGP
 
-1. In a local single-user session, choose **H3 FL2VA** or **H3 Ref2VA** (standard or pruned). Select **H3 Draft First**. To keep your own phase-one settings, choose **Two Phases** and tick **Create draft first** beside the resolution controls. One phase disables the checkbox.
+1. In a local single-user session, choose **H3 FL2VA** or **H3 Ref2VA** (standard or pruned). Select **H3 Draft First**. To keep your own first-pass settings, choose **Draft First** from **General → Phases**. This selects two phases and stops after the preview. **Draft First with Tiling** is available when the model supports tiled drafts. Choose **Two Phases** to render straight through again.
 2. Set the **final** resolution and generate one SDR video with native sound, one window and a fixed frame count. A 1280 × 704 target gives a 640 × 352 preview. Only the first pass runs.
 3. Open the separate **Drafts** gallery tab. It shows all available cached takes for the current workspace, newest first, including after restart. Click a thumbnail to review it, then choose **Precise** or **Creative** under **Finalise draft**. Select the draft again to try the other finish. Normal videos and finished results appear in **Video / Images**.
 
@@ -19,7 +19,7 @@ You can edit a queued draft creation. Preview recovery and finalisation jobs are
 
 ### LTX 2.5 Dev and Distilled
 
-Select **LTX 2.5 Draft First** in **Presets**, or choose **Two Phases** and tick **Create draft first** beside the resolution controls. Start with an eight-step text prompt and select the final resolution. Generate a preview, open **Drafts**, select its thumbnail and click **Finalise**. Each thumbnail identifies Dev or Distilled.
+Select **LTX 2.5 Draft First** in **Presets**, or choose **Draft First** from **General → Phases**. Use a text prompt, set the first pass to eight steps and select the final resolution. Generate a preview, open **Drafts**, select its thumbnail and click **Finalise**. Each thumbnail identifies Dev or Distilled.
 
 Both models use their native 2× latent upscaler and two Euler steps with sigmas 0.60, 0.30 and 0. The draft audio stays fixed. This applies to existing compatible checkpoints too. Only the video is refined, so the result can differ from a normal uninterrupted render. LTX has no style selector and needs no additional upscaling LoRA.
 

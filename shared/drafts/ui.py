@@ -137,7 +137,7 @@ def browser(state, get_store, get_gen, load_trigger, tab):
         allow_listed_media(paths)
         count = len(records)
         text = (f"**{count} draft{'s' if count != 1 else ''}** · Select a thumbnail to review or finalise."
-                if count else "No drafts in this workspace. Choose **Create draft first** beside Resolution Budget.")
+                if count else "No drafts in this workspace. Choose **Draft First** in **Phases** or apply a Draft First preset.")
         return (tokens, gr.update(value=items, visible=bool(items), selected_index=index, preview=index is not None),
                 text, *details(records[index] if index is not None else None))
 

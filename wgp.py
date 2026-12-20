@@ -234,6 +234,7 @@ CUSTOM_SETTING_DROPDOWN_MAX = 5
 CUSTOM_SETTING_TYPES = {"int", "float", "text", "dropdown"}
 PHASE_2_TILING_VIDEO_PROMPT_FLAG = "~"
 PHASE_2_TILING_GUIDANCE_VALUE = "2~"
+DRAFT_PHASES = {"draft": 2, "draft~": PHASE_2_TILING_GUIDANCE_VALUE}
 int8_kernels = "auto"
 fp8_kernels = "auto"
 theme_text_size = Size("8.1px", "9px", "10.8px", "12.6px", "14.4px", "19.8px", "23.4px", name="wangp_text_90")
@@ -12390,7 +12391,6 @@ def transfer_current_resolution_to_model(state, source_model_type, target_model_
 
 def save_inputs(
             target,
-            draft_mode,
             image_mask_guide,
             lset_name,
             client_id,
@@ -12547,8 +12547,10 @@ def save_inputs(
         elif image_mask is None and image_guide is not None:
             image_mask = Image.new("RGB", image_guide.size, (0, 0, 0))
         image_mask_guide = None
-    draft_mode = "create" if draft_mode in (True, "create") and draft_creation_eligible(model_type, guidance_phases) else "off"
     inputs = get_function_arguments(save_inputs, locals())
+    # The dropdown combines two settings. Keep saved tasks and presets in their original format.
+    inputs["guidance_phases"] = DRAFT_PHASES.get(guidance_phases, guidance_phases)
+    inputs["draft_mode"] = "create" if guidance_phases in DRAFT_PHASES else "off"
     inputs.pop("target")
     inputs.pop("image_mask_guide")
     if target == "settings":
@@ -12832,11 +12834,14 @@ def audio_inputs_visibility(model_def, image_mode, video_prompt_type, audio_prom
 def normalize_phase_2_tiling_selection(model_def, guidance_phases, video_prompt_type):
     return resolution_utils.normalize_phase_2_tiling_selection(model_def, guidance_phases, video_prompt_type)
 
-def draft_creation_eligible(model_type, guidance_phases):
+def draft_phase_choices(model_type, phase_2_spatial_tiling):
     capability = drafts.capability(model_type)
-    return capability["enabled"] and (guidance_phases == 2 or (
-        guidance_phases == PHASE_2_TILING_GUIDANCE_VALUE and capability["experimental"]
-    ))
+    if not local_drafts_enabled() or not capability["enabled"]:
+        return []
+    choices = [("Draft First", "draft")]
+    if phase_2_spatial_tiling and capability["experimental"]:
+        choices.append(("Draft First with Tiling", "draft~"))
+    return choices
 
 def get_prompt_enhancer_letters_filter(prompt_enhancer_def, prompt_enhancer_choices):
     if prompt_enhancer_def is not None and len(prompt_enhancer_def.get("letters_filter", "")): return prompt_enhancer_def["letters_filter"]
@@ -13343,6 +13348,7 @@ def get_max_duration(seconds):
 def change_guidance_phases(state, guidance_phases, video_prompt_type):
     model_type = get_state_model_type(state)
     model_def = get_model_def(model_type)
+    guidance_phases = DRAFT_PHASES.get(guidance_phases, guidance_phases)
     tiled_phase_2 = model_def.get("phase_2_spatial_tiling", False) and guidance_phases == PHASE_2_TILING_GUIDANCE_VALUE
     guidance_phases = 2 if tiled_phase_2 else guidance_phases
     video_prompt_type = add_to_sequence(video_prompt_type, PHASE_2_TILING_VIDEO_PROMPT_FLAG) if tiled_phase_2 else del_in_sequence(video_prompt_type, PHASE_2_TILING_VIDEO_PROMPT_FLAG)
@@ -13386,6 +13392,7 @@ attention_modes_choices= [
 ]
 
 def refresh_attention_header(state, overrides, guidance_phases=1, video_prompt_type=""):
+    guidance_phases = DRAFT_PHASES.get(guidance_phases, guidance_phases)
     return generate_attention_header(get_state_model_type(state), compile, attention_mode, overrides, guidance_phases, video_prompt_type)
 
 def serialize_overrides(*values):
@@ -14356,9 +14363,12 @@ def generate_media_tab(update_form = False, state_dict = None, ui_defaults = Non
             phase_2_spatial_tiling = model_def.get("phase_2_spatial_tiling", False)
             if phase_2_spatial_tiling and guidance_phases_count == 2 and PHASE_2_TILING_VIDEO_PROMPT_FLAG in video_prompt_type_value:
                 guidance_phases_value = PHASE_2_TILING_GUIDANCE_VALUE
-            draft_visible = local_drafts_enabled() and drafts.capability(model_type)["enabled"]
-            draft_eligible = draft_visible and draft_creation_eligible(model_type, guidance_phases_value)
-            draft_checked = draft_eligible and ui_get("draft_mode", "off") == "create"
+            draft_choices = draft_phase_choices(model_type, phase_2_spatial_tiling)
+            if ui_get("draft_mode", "off") == "create":
+                for _, choice in draft_choices:
+                    if DRAFT_PHASES[choice] == guidance_phases_value:
+                        guidance_phases_value = choice
+                        break
 
             with gr.Column(visible=not audio_only and not model_def.get("mesh_outputs", False)) as resolution_row:  # 3D models size their own inputs
                 fit_canvas = server_config.get("fit_canvas", 0)
@@ -14388,13 +14398,11 @@ def generate_media_tab(update_form = False, state_dict = None, ui_defaults = Non
                         with gr.Row(visible=picker_mode == "mp") as resolution_mp_row:
                             resolution_ratio = gr.Dropdown(choices=mp_values["ratios"], value=mp_values["ratio"], label="Aspect Ratio", min_width=130)
                             resolution_mp = gr.Slider(minimum=mp_values["minimum"], maximum=mp_values["maximum"], value=mp_values["value"], step=0.05, label=resolution_mp_label(mp_resolution), scale=5, min_width=180, show_reset_button=False)
-                    draft_mode = gr.Checkbox(label="Create draft first", value=draft_checked, scale=0, min_width=164,
-                                             visible=draft_visible, interactive=draft_eligible, info="Requires two phases")
                 draft_size_text = ""
-                if draft_checked:
+                if guidance_phases_value in DRAFT_PHASES:
                     width, height = drafts.dimensions(mp_resolution)
                     draft_size_text = f"{drafts.preview_size(width, height)} preview → {mp_resolution} final"
-                draft_size = gr.Markdown(value=draft_size_text, visible=draft_checked)
+                draft_size = gr.Markdown(value=draft_size_text, visible=bool(draft_size_text))
             with gr.Row(visible= not audio_only) as number_frames_row:
                 batch_label = model_def.get("batch_size_label", "Number of Images to Generate")
                 batch_size_max = max(1, int(model_def.get("image_batch_size_max", 16)))
@@ -14438,7 +14446,11 @@ def generate_media_tab(update_form = False, state_dict = None, ui_defaults = Non
                             seed = gr.Slider(-1, 999999999, value=ui_get("seed"), step=1, label="Seed (-1 for random)", scale=2, show_reset_button= False) 
                             visible_phases = model_def.get("visible_phases", 3)
                             guidance_phases = gr.Dropdown(
-                                choices= (["none", 0] if guidance_phases_count == 0 else []) + [("One Phase", 1),("Two Phases", 2)] + ([("Two Phases with Tiling", PHASE_2_TILING_GUIDANCE_VALUE)] if phase_2_spatial_tiling else []) + ([("Three Phases", 3)] if guidance_max_phases >=3 else []),
+                                choices=(["none", 0] if guidance_phases_count == 0 else [])
+                                        + [("One Phase", 1), ("Two Phases", 2)]
+                                        + ([("Two Phases with Tiling", PHASE_2_TILING_GUIDANCE_VALUE)] if phase_2_spatial_tiling else [])
+                                        + ([("Three Phases", 3)] if guidance_max_phases >= 3 else [])
+                                        + draft_choices,
                                 value= guidance_phases_value,
                                 label="Guidance Phases" if visible_phases>=2 else "Phases",
                                 visible= guidance_max_phases >=2,
@@ -15204,19 +15216,14 @@ def generate_media_tab(update_form = False, state_dict = None, ui_defaults = Non
                   outputs=[checkpoint_choice, checkpoint_preview], show_progress="hidden")
             target_settings = gr.Text(value = "settings", interactive= False, visible= False)
             last_choice = gr.Number(value =-1, interactive= False, visible= False)
-            def sync_draft_control(state, phases):
-                eligible = draft_creation_eligible(get_state_model_type(state), phases)
-                return gr.update(interactive=True) if eligible else gr.update(value=False, interactive=False)
-
-            def show_draft_size(mode, target):
-                if not mode or not target:
+            def show_draft_size(phases, target):
+                if phases not in DRAFT_PHASES or not target:
                     return gr.update(visible=False)
                 width, height = drafts.dimensions(target)
                 return gr.update(visible=True, value=f"{drafts.preview_size(width, height)} preview → {target} final")
 
-            guidance_phases.change(sync_draft_control, [state, guidance_phases], [draft_mode], show_progress="hidden", api_name=False)
-            gr.on(triggers=[draft_mode.change, resolution.change], fn=show_draft_size,
-                  inputs=[draft_mode, resolution], outputs=[draft_size], show_progress="hidden", api_name=False)
+            gr.on(triggers=[guidance_phases.change, resolution.change], fn=show_draft_size,
+                  inputs=[guidance_phases, resolution], outputs=[draft_size], show_progress="hidden", api_name=False)
             PP_spatial_upsampler_help_target = gr.State(PP_spatial_upsampler_help_target_id)
 
             resolution_group.input(fn=change_resolution_group, inputs=[state, resolution_group, resolution], outputs=[resolution], show_progress="hidden").then(fn=sync_resolution_mp, inputs=[state, resolution], outputs=[resolution_ratio, resolution_mp], show_progress="hidden")
