@@ -13,6 +13,7 @@ import torch
 import torch.nn.functional as F
 from PIL import Image
 
+from models.minimax_h3.constants import REFVSR_ADAPTER, h3_selected_lora
 from models.minimax_h3.drafts import restore, snapshot
 from shared.drafts.contract import DraftError
 
@@ -42,6 +43,7 @@ def _runtime():
     prepare = copy.deepcopy(next(n for n in ast.walk(TREE) if isinstance(n, ast.FunctionDef) and n.name == "_prepare_condition_rows"))
     exec(compile(ast.fix_missing_locations(ast.Module(body=nodes + [generate, prepare], type_ignores=[])), "<H3 synthetic>", "exec"), ns)
     ns.update(
+        REFVSR_ADAPTER=REFVSR_ADAPTER, _selected_lora=h3_selected_lora,
         H3_REGENERATE_IC_LORA="ic", H3_REGENERATE_LORA="regenerate", H3_HYPERFLOW_LORA="hyperflow",
         H3_REGENERATE_IC_TASK="IC task", H3_DIALOGUE_GENERATION=False,
         H3_CONTROL_LATENT_CONTINUATION=False, H3_AUDIO_REFINEMENT_SETTING="audio_refinement",

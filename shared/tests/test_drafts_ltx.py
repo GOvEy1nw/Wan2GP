@@ -95,7 +95,7 @@ def pipeline(family, monkeypatch):
         "Res2sDiffusionStep": object, "CFGGuider": lambda scale: None,
         "CFGStarRescalingGuider": lambda scale: None, "LtxAPGGuider": lambda scale: None,
         "LTX2Scheduler": lambda: SimpleNamespace(execute=lambda **kw: torch.tensor([1., 0.])),
-        "assert_resolution": lambda **kw: None, "cleanup_memory": lambda: None,
+        "assert_resolution": lambda **kw: None, "cleanup_memory": lambda *, force_gc=True: None,
         "bind_interrupt_check": lambda *args: None,
         "resolve_text_connectors": lambda *args: (None, None, None),
         "encode_prompt_relay": lambda *args, **kw: None, "parse_prompt_relay": lambda prompt: None,
@@ -232,6 +232,7 @@ def test_finalize_keeps_conditioning_and_replaces_custom_stage_two_sigmas(family
 def test_wrapper_restored_job_bypasses_attachment_preparation(family, mode):
     import math
     from contextlib import nullcontext
+    from functools import wraps
     adapter = load_adapter()
     tree = ast.parse((ROOT / "models/ltx2/ltx2.py").read_text(encoding="utf-8"))
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "LTX2")
@@ -265,11 +266,13 @@ def test_wrapper_restored_job_bypasses_attachment_preparation(family, mode):
     )
     if family == "distilled":
         env["TI2VidTwoStagesPipeline"] = type("OtherDev", (), {})
-    exec(compile(ast.Module(body=[method], type_ignores=[]), "ltx2_wrapper", "exec"), env)
+    scope = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_scope_interrupt_check")
+    env["wraps"] = wraps
+    exec(compile(ast.Module(body=[scope, method], type_ignores=[]), "ltx2_wrapper", "exec"), env)
     instance = SimpleNamespace(
         _interrupt=False, base_model_type="ltx2_25_22B",
         model_def={"ltx2_pipeline": "distilled" if family == "distilled" else "two_stage"},
-        pipeline=Dev(), vae=SimpleNamespace(tile_latents=None),
+        model=SimpleNamespace(interrupt_check=None), pipeline=Dev(), vae=SimpleNamespace(tile_latents=None),
         vocoder=SimpleNamespace(output_sampling_rate=24000),
     )
     context = Context(mode)

@@ -748,7 +748,7 @@ class DistilledPipeline:
 
                 torch.cuda.synchronize()
                 del text_encoder
-                cleanup_memory()
+                cleanup_memory(force_gc=False)
             audio_context_n = None
             if float(NAG_scale) > 1.0:
                 (video_context, audio_context), (video_context_n, audio_context_nag) = contexts
@@ -1028,7 +1028,7 @@ class DistilledPipeline:
                 )
 
             torch.cuda.synchronize()
-            cleanup_memory()
+            cleanup_memory(force_gc=False)
 
             pass_no = 2
             stage_2_ref_context = stage_2_ref_adaln = None
@@ -1221,7 +1221,7 @@ class DistilledPipeline:
             torch.cuda.synchronize()
             del transformer
             del video_encoder
-            cleanup_memory()
+            cleanup_memory(force_gc=False)
 
             latent_slice = None
             if return_latent_slice is not None:
