@@ -225,6 +225,13 @@ def test_cold_resume_matches_uninterrupted_and_preview(route, tiled):
     assert np.array_equal(again["audio"], preview["audio"])
 
 
+def test_draft_keeps_phase_two_schedule_descending_below_default_second_sigma():
+    context = Context()
+    Pipeline(_runtime()).generate("scene", frame_num=5, height=64, width=64, sampling_steps=2,
+                                  sampling_steps2=3, seed=123, guide_phases=2, switch_threshold=0.5, draft_context=context)
+    assert restore(context)["phase_2_sigmas"] == pytest.approx([0.5, 1 / 3, 1 / 6])
+
+
 def test_snapshot_is_independent_and_bad_checkpoint_raises_shared_error():
     context = Context()
     source = torch.ones(1,24,2,2,2, dtype=torch.bfloat16)

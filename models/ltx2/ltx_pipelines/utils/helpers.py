@@ -1,4 +1,4 @@
-from shared.utils.phase_progress import control_video_encoding
+from shared.utils.phase_progress import control_video_encoding, media_tqdm
 import gc
 import inspect
 import logging
@@ -9,7 +9,6 @@ from functools import partial
 
 import torch
 import torch.nn.functional as F
-from tqdm import tqdm
 
 from mmgp import offload, runtime
 
@@ -753,7 +752,7 @@ def euler_denoising_loop(
         return post_process_latent(latent, state.denoise_mask, state.clean_latent)
 
     try:
-        for step_idx, _ in enumerate(tqdm(sigmas[:-1])):
+        for step_idx, _ in enumerate(media_tqdm(sigmas[:-1])):
             if interrupt_check is not None and interrupt_check():
                 return None, None
 
@@ -947,7 +946,7 @@ def gradient_estimating_euler_denoising_loop(
         return current_velocity, denoised_sample
 
     try:
-        for step_idx, _ in enumerate(tqdm(sigmas[:-1])):
+        for step_idx, _ in enumerate(media_tqdm(sigmas[:-1])):
             if interrupt_check is not None and interrupt_check():
                 return None, None
             denoised_video, denoised_audio = denoise_fn(video_state, audio_state, sigmas, step_idx)
@@ -2295,7 +2294,7 @@ def res2s_audio_video_denoising_loop(
         hs = -torch.log(sigmas[1:].double().cpu() / sigmas[:-1].double().cpu())
         phi_cache = {}
 
-        for step_idx in tqdm(range(n_full_steps)):
+        for step_idx in media_tqdm(range(n_full_steps)):
             if interrupt_check is not None and interrupt_check():
                 return None, None
             if transformer is not None:
