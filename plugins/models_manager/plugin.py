@@ -42,9 +42,6 @@ class modelsManagerPlugin(WAN2GPPlugin):
         self._stats_by_drive = []
         self._errors = []
         self._repo_root = os.path.abspath(os.getcwd())
-        self._expanded_nodes = set()
-        self._current_tree_mode = "full"
-        self._current_filter_text = ""
         self._last_rendered_nodes_count = 0
 
     def setup_ui(self):
@@ -69,7 +66,6 @@ class modelsManagerPlugin(WAN2GPPlugin):
         self.request_global("displayed_model_types")
         self.request_global("catalogue_model_ids")
         self.request_global("invalidate_catalogue_status")
-        self.request_global("transformer_types")
         self.request_global("get_transformer_dtype")
         self.request_global("app")
 
@@ -83,10 +79,11 @@ class modelsManagerPlugin(WAN2GPPlugin):
 
     def create_model_ui(self):
         with gr.Column():
-            gr.HTML(f'<div class="ckpt-heading"><div><h3>Models Manager</h3><p>Shared files are used by multiple models or variants and count once in each total.</p></div><button type="button" class="wangp-action-pill" data-app-route="plugin_configuration" data-ckpt-return title="Back to Configuration [Alt+M]">{app_icon("back")} <span>Back to Configuration</span> <kbd>Alt+M</kbd></button></div>')
+            gr.HTML(f'<div class="ckpt-heading"><div><h3>Models Manager</h3><p>Shared files have owners outside this branch. Models own the files that System tools reuse.</p></div><button type="button" class="wangp-action-pill" data-app-route="plugin_configuration" data-ckpt-return title="Back to Configuration [Alt+M]">{app_icon("back")} <span>Back to Configuration</span> <kbd>Alt+M</kbd></button></div>')
             with gr.Row():
                 with gr.Column(scale=5):
                     self.stats_html = gr.HTML()
+                self.installed_only = gr.Checkbox(label="Show only Installed Models", value=True, min_width=220, scale=1, visible=False, elem_classes="cbx_centered")
                 self.refresh_button = gr.Button("Refresh", variant="secondary", elem_id="ckpt_refresh_btn", scale=1, elem_classes="btn_centered")
             with gr.Tabs(visible=False) as self.inventory_tabs:
                 with gr.Tab("Models"):
@@ -110,8 +107,10 @@ class modelsManagerPlugin(WAN2GPPlugin):
             with gr.Column(visible=False):
                 self.action_input = gr.Textbox(elem_id="model_action_input")
 
+        tree_state = gr.State()
+        tree_inputs = [self.installed_only, tree_state]
         model_outputs = [self.tree_html, self.view_html, self.refresh_button, self.filter_input, self.filter_button]
-        self.on_tab_outputs = [*model_outputs, self.stats_html, self.system_tree, self.system_view, self.inventory_tabs]
+        self.on_tab_outputs = [*model_outputs, self.stats_html, self.system_tree, self.system_view, *tree_inputs, self.inventory_tabs]
         self.refresh_button.click(
             fn=self._show_loading,
             inputs=[],
@@ -119,7 +118,7 @@ class modelsManagerPlugin(WAN2GPPlugin):
             show_progress="hidden",
         ).then(
             fn=self._build_tree,
-            inputs=[include_hidden],
+            inputs=[include_hidden, self.installed_only],
             outputs=self.on_tab_outputs,
             show_progress="hidden",
         ).then(
@@ -129,18 +128,26 @@ class modelsManagerPlugin(WAN2GPPlugin):
             show_progress="hidden",
         ).then(fn=None, js="() => window.wangpModelInventoryFinished()", api_name=False)
 
-        include_hidden.input(self._build_tree, inputs=[include_hidden], outputs=self.on_tab_outputs)
+        include_hidden.input(self._build_tree, inputs=[include_hidden, self.installed_only], outputs=self.on_tab_outputs)
+        self.installed_only.input(
+            fn=self._filter_installed,
+            inputs=[*tree_inputs, include_hidden],
+            outputs=[self.tree_html, self.view_html, self.system_tree, self.system_view],
+            show_progress="hidden",
+            queue=False,
+        )
+
         gr.on(
             triggers=[self.filter_button.click, self.filter_input.submit],
             fn=self._build_filtered_tree,
-            inputs=[self.filter_input, include_hidden],
+            inputs=[self.filter_input, *tree_inputs, include_hidden],
             outputs=model_outputs,
             show_progress="full",
         )
 
         self.action_input.change(
             fn=self._handle_action,
-            inputs=[self.action_input, include_hidden],
+            inputs=[self.action_input, include_hidden, *tree_inputs],
             outputs=self.on_tab_outputs,
             show_progress="hidden",
         )
@@ -259,7 +266,9 @@ class modelsManagerPlugin(WAN2GPPlugin):
                     ts: Date.now()
                 });
                 showmodelModal(
-                    `Delete Exclusive keeps files used outside "${nodeLabel}". Delete All removes those files too.`,
+                    button.dataset.systemReuse
+                        ? `Delete Exclusive removes files unique to "${nodeLabel}", including files used by System tools. Those tools may need to download them again. Delete All also removes shared files.`
+                        : `Delete Exclusive keeps files used outside "${nodeLabel}". Delete All removes those files too.`,
                     payloadExclusive,
                     payloadAll,
                     exclusiveSize,
@@ -396,23 +405,30 @@ class modelsManagerPlugin(WAN2GPPlugin):
         refresh_hidden = gr.update(visible=False)
         filter_input_hidden = gr.update(visible=False)
         filter_button_hidden = gr.update(visible=False)
-        return "", view_hidden, refresh_hidden, filter_input_hidden, filter_button_hidden, tree_loading, "", "", gr.update(visible=False)
+        return "", view_hidden, refresh_hidden, filter_input_hidden, filter_button_hidden, tree_loading, "", "", gr.update(visible=False), gr.skip(), gr.update(visible=False)
 
-    def _build_tree(self, include_hidden=False):
+    def _build_tree(self, include_hidden=False, installed_only=True):
         self._build_cache()
-        self._expanded_nodes = set()
-        self._current_tree_mode = "full"
-        self._current_filter_text = ""
-        tree_html = self._build_tree_html(include_hidden)
+        tree_html = self._build_tree_html(include_hidden, installed_only)
         view_html = self._build_empty_view_html()
         view_visible = gr.update(value=view_html, visible=True)
         refresh_visible = gr.update(visible=True)
         filter_input_visible = gr.update(visible=True)
         filter_button_visible = gr.update(visible=True)
         stats = self._tree_styles() + self._build_stats_html()
-        return tree_html, view_visible, refresh_visible, filter_input_visible, filter_button_visible, stats, self._build_system_tree_html(), view_html, gr.update(visible=True)
+        return (tree_html, view_visible, refresh_visible, filter_input_visible, filter_button_visible, stats,
+                self._build_system_tree_html(installed_only), view_html, gr.update(visible=True), {"query": "", "expanded": set()}, gr.update(visible=True))
 
-    def _build_filtered_tree(self, filter_text, include_hidden=False):
+    def _current_tree_html(self, installed_only, state, include_hidden=False):
+        if state["query"]:
+            return self._build_filtered_tree_html(state["query"], include_hidden, installed_only, state["expanded"])
+        return self._build_tree_html(include_hidden, installed_only, state["expanded"])
+
+    def _filter_installed(self, installed_only, state, include_hidden=False):
+        empty = self._build_empty_view_html()
+        return self._current_tree_html(installed_only, state, include_hidden), empty, self._build_system_tree_html(installed_only), empty
+
+    def _build_filtered_tree(self, filter_text, installed_only, state, include_hidden=False):
         text = str(filter_text or "").strip()
         if len(text) < 3:
             gr.Info("Please enter at least 3 characters to filter finetunes.")
@@ -420,10 +436,9 @@ class modelsManagerPlugin(WAN2GPPlugin):
 
         if not self._node_map:
             return gr.skip()
-        self._expanded_nodes = set()
-        self._current_tree_mode = "filtered"
-        self._current_filter_text = text
-        tree_html = self._build_filtered_tree_html(text, include_hidden)
+        state["expanded"].clear()
+        state["query"] = text
+        tree_html = self._current_tree_html(installed_only, state, include_hidden)
         view_html = self._build_empty_view_html()
         view_visible = gr.update(value=view_html, visible=True)
         refresh_visible = gr.update(visible=True)
@@ -431,7 +446,7 @@ class modelsManagerPlugin(WAN2GPPlugin):
         filter_button_visible = gr.update(visible=True)
         return tree_html, view_visible, refresh_visible, filter_input_visible, filter_button_visible
 
-    def _handle_action(self, payload: str, include_hidden=False):
+    def _handle_action(self, payload: str, include_hidden=False, installed_only=True, state=None):
         if not payload:
             yield gr.skip()
             return
@@ -452,13 +467,10 @@ class modelsManagerPlugin(WAN2GPPlugin):
             yield {self.system_view if node_id.startswith("system::") else self.view_html: view_html}
         elif action == "toggle_node":
             if data.get("open"):
-                self._expanded_nodes.add(node_id)
+                state["expanded"].add(node_id)
             else:
-                self._expanded_nodes.discard(node_id)
-            if self._current_tree_mode == "filtered" and len(self._current_filter_text) >= 3:
-                tree_html = self._build_filtered_tree_html(self._current_filter_text, include_hidden)
-            else:
-                tree_html = self._build_tree_html(include_hidden)
+                state["expanded"].discard(node_id)
+            tree_html = self._current_tree_html(installed_only, state, include_hidden)
             if data.get("view"):
                 view_html = self._build_view_html(node_id)
                 yield {self.tree_html: tree_html, self.view_html: view_html}
@@ -478,7 +490,7 @@ class modelsManagerPlugin(WAN2GPPlugin):
                 gr.Warning(f"Delete completed with errors: {len(errors)}")
             else:
                 gr.Info(f"Deleted {len(removed)} files (missing: {len(missing)})")
-            yield self._build_tree(include_hidden)
+            yield self._build_tree(include_hidden, installed_only)
         else:
             yield gr.skip()
 
@@ -571,6 +583,10 @@ class modelsManagerPlugin(WAN2GPPlugin):
                 for path in paths:
                     self._file_usage_models[path].update(owners)
                     self._file_info[path]["linked_paths"] = paths
+        # Resolve ownership after combining hard links. System tools can use a model's
+        # files, but only own files that no model lists.
+        for path, users in self._file_usage_models.items():
+            self._file_info[path]["owners"] = (users & self._model_files.keys()) or users
         self._rebalance_other_shared_variants(model_types)
 
         self._usage_files = {}
@@ -700,8 +716,6 @@ class modelsManagerPlugin(WAN2GPPlugin):
         types = []
         if isinstance(getattr(self, "models_def", None), dict) and self.models_def:
             types = sorted(self.models_def.keys())
-        elif isinstance(self.transformer_types, list) and self.transformer_types:
-            types = model_dropdowns.expand_model_selection(self.transformer_types, self.displayed_model_types, self.get_parent_model_type, self.get_model_family)
         elif isinstance(self.displayed_model_types, list):
             types = list(self.displayed_model_types)
         ordered = []
@@ -812,23 +826,25 @@ class modelsManagerPlugin(WAN2GPPlugin):
             "files": model_files,
         }
 
-    def _collect_transformer_variants(
-        self, model_type, model_def, default_dtype_policy
-    ):
-        variants = self._transformer_variants_for_definition(model_type, model_def, default_dtype_policy)
-        # A system configuration can replace the generator without adding a model to the picker.
+    def _system_config_choices(self, model_type, model_def):
+        # A system configuration can replace the generator or text encoder without adding a model to the picker.
         for key in config_groups.SYSTEM_CONFIG_KEYS:
             if not model_def.get(key):
                 continue
             group = self.get_model_recursive_prop(model_type, key, return_list=False, model_def=model_def)
             for choice, overrides in config_groups.get_config_items(group, include_derived=True):
-                if "URLs" not in overrides and "URLs2" not in overrides:
-                    continue
-                definition = {**model_def, **overrides}
-                for variant in self._transformer_variants_for_definition(model_type, definition, default_dtype_policy):
-                    variant["id"] = self._make_variant_id(model_type, f"{key}.{choice}", variant["label"])
-                    variant["label"] = f'{overrides.get("name") or choice} - {variant["label"]}'
-                    variants.append(variant)
+                yield key, choice, overrides
+
+    def _collect_transformer_variants(self, model_type, model_def, default_dtype_policy):
+        variants = self._transformer_variants_for_definition(model_type, model_def, default_dtype_policy)
+        for key, choice, overrides in self._system_config_choices(model_type, model_def):
+            if "URLs" not in overrides and "URLs2" not in overrides:
+                continue
+            definition = {**model_def, **overrides}
+            for variant in self._transformer_variants_for_definition(model_type, definition, default_dtype_policy):
+                variant["id"] = self._make_variant_id(model_type, f"{key}.{choice}", variant["label"])
+                variant["label"] = f'{overrides.get("name") or choice} - {variant["label"]}'
+                variants.append(variant)
         return variants
 
     def _transformer_variants_for_definition(self, model_type, model_def, default_dtype_policy):
@@ -1287,13 +1303,20 @@ class modelsManagerPlugin(WAN2GPPlugin):
 
         return files, primary_paths
 
-    def _collect_text_encoder_variants(
-        self, model_type, model_def, default_dtype_policy
-    ):
+    def _collect_text_encoder_variants(self, model_type, model_def, default_dtype_policy):
+        variants = self._text_encoder_variants_for_definition(model_type, model_def, default_dtype_policy)
+        for key, choice, overrides in self._system_config_choices(model_type, model_def):
+            if not overrides.get("text_encoder_URLs"):
+                continue
+            definition = {**model_def, **overrides}
+            for variant in self._text_encoder_variants_for_definition(model_type, definition, default_dtype_policy):
+                variant["id"] = self._make_variant_id(model_type, f"{key}.{choice}.text", variant["label"])
+                variants.append(variant)
+        return variants
+
+    def _text_encoder_variants_for_definition(self, model_type, model_def, default_dtype_policy):
         variants = []
-        text_encoder_urls = self.get_model_recursive_prop(
-            model_type, "text_encoder_URLs", return_list=True
-        )
+        text_encoder_urls = self.get_model_recursive_prop(model_type, "text_encoder_URLs", return_list=True, model_def=model_def)
         text_encoder_folder = model_def.get("text_encoder_folder", None)
         used_paths = set()
         used_labels = set()
@@ -1560,6 +1583,9 @@ class modelsManagerPlugin(WAN2GPPlugin):
             return ""
         raw = str(label).strip()
         lower = raw.lower()
+        # Format labels may include the activation dtype (e.g. W4A8 INT8 ConvRot).
+        if lower.split(" ", 1)[0] in ("w4a4", "w4a8", "nvfp4"):
+            return lower.split(" ", 1)[0]
         if lower.startswith("gguf-"):
             return lower.split("-", 1)[1]
         if lower == "gguf":
@@ -1874,6 +1900,11 @@ class modelsManagerPlugin(WAN2GPPlugin):
                 paths = self._collect_download_def_file_paths(entry.get("download_defs"), resolve=resolve)
                 for path in entry.get("files", ()):
                     paths.update(resolve(path))
+                for model_type, precision in entry.get("model_transformers", {}).items():
+                    definition = self.get_model_def(model_type)
+                    for stage in (1, 2) if "URLs2" in definition else (1,):
+                        url = self.get_model_filename(model_type, quantization=precision, submodel_no=stage, model_def=definition)
+                        paths.update(resolve(fl.extract_alternate_path(url)))
                 for model_type in entry.get("model_types", ()):
                     paths.update(self._model_files[model_type])
                     for variant in self._model_variants[model_type]:
@@ -1920,8 +1951,11 @@ class modelsManagerPlugin(WAN2GPPlugin):
         self._register_node(node_id, labels[-1], "family" if len(labels) == 1 else "base", owners, files, path_label=" / ".join(labels))
         return {"id": node_id, "label": labels[-1], "children": sorted(children, key=lambda child: child["label"].casefold())}
 
-    def _build_system_tree_html(self):
-        rows = "".join(self._render_node(family, native_expand=True) for family in self._system_families)
+    def _build_system_tree_html(self, installed_only=True):
+        families = self._installed_branches(self._system_families) if installed_only else self._system_families
+        rows = "".join(self._render_node(family, native_expand=True) for family in families)
+        if not rows:
+            rows = "<div class='ckpt-muted'>No system checkpoints installed.</div>"
         return f"<div class='ckpt-panel ckpt-panel-inner ckpt-tree'>{rows}</div>"
 
     def _collect_handler_files(self, model_type, model_def):
@@ -2096,14 +2130,11 @@ class modelsManagerPlugin(WAN2GPPlugin):
         missing_files = set(missing_files or set())
         missing_files.difference_update(files_set)
         missing_files = {path for path in missing_files if path and not os.path.isfile(path)}
-        shared_files = {path for path in files_set if len(self._file_usage_models[path]) > 1}
-        # Files shared only among siblings are still safe to remove with the whole branch.
-        exclusive_files = {path for path in files_set if self._file_usage_models[path].issubset(model_set)}
+        unique_files = {path for path in files_set if self._file_info[path]["owners"].issubset(model_set)}
         if node_id in self._usage_files:
             # A single variant must also preserve files used by other variants of this model.
-            shared_files.update(path for path in files_set if self._variant_owners(path) != {node_id})
-            exclusive_files.difference_update(shared_files)
-        unique_files = files_set - shared_files
+            unique_files = {path for path in unique_files if self._variant_owners(path) == {node_id}}
+        shared_files = files_set - unique_files
         unique_size = self._sum_sizes(unique_files)
         shared_size = self._sum_sizes(shared_files)
         self._node_map[node_id] = {
@@ -2114,8 +2145,9 @@ class modelsManagerPlugin(WAN2GPPlugin):
             "files": set(files_set),
             "unique_files": unique_files,
             "shared_files": shared_files,
-            "exclusive_files": exclusive_files,
-            "exclusive_size": self._sum_sizes(exclusive_files),
+            "exclusive_files": unique_files,
+            "exclusive_size": unique_size,
+            "system_reuse": any(not self._file_usage_models[path].issubset(model_set) for path in unique_files),
             "unique_size": unique_size,
             "shared_size": shared_size,
             "total_size": unique_size + shared_size,
@@ -2168,7 +2200,7 @@ class modelsManagerPlugin(WAN2GPPlugin):
             shared_files = {
                 path
                 for path in combined
-                if not self._file_usage_models.get(path, set()).issubset(model_set)
+                if not self._file_info[path]["owners"].issubset(model_set)
             }
             other_files = combined - shared_files
 
@@ -2216,7 +2248,8 @@ class modelsManagerPlugin(WAN2GPPlugin):
         if exclude_models is None:
             exclude_models = set()
         labels = set()
-        for model_type in self._file_usage_models.get(path, set()):
+        users = self._file_usage_models[path] if node_id and node_id.startswith("system::") else self._file_info[path]["owners"]
+        for model_type in users:
             if model_type in exclude_models:
                 continue
             labels.add(self._get_model_shared_label(model_type))
@@ -2313,7 +2346,24 @@ class modelsManagerPlugin(WAN2GPPlugin):
         </style>
         """
 
-    def _build_tree_html(self, include_hidden=False):
+    def _is_installed(self, info):
+        # A complete alias can use only shared files. Even one exclusive byte
+        # makes a partial installation worth showing for disk cleanup.
+        return info["exclusive_size"] > 0 or (info["shared_size"] > 0 and not self._collect_missing_files_for_node(info))
+
+    def _installed_branches(self, nodes):
+        visible = []
+        for node in nodes:
+            info = self._node_map[node["id"]]
+            if info["type"] in ("family", "base"):
+                children = self._installed_branches(node["children"])
+                if children or info["exclusive_size"]:
+                    visible.append({**node, "children": children})
+            elif self._is_installed(info):
+                visible.append(node)
+        return visible
+
+    def _build_tree_html(self, include_hidden=False, installed_only=True, expanded=()):
         self._last_rendered_nodes_count = 0
         tree_parts = [
             "<div id='ckpt_tree_root' data-status='ready' class='ckpt-wrap'>",
@@ -2322,12 +2372,12 @@ class modelsManagerPlugin(WAN2GPPlugin):
 
         tree_parts.append("<div class='ckpt-panel'><div class='ckpt-panel-inner'>")
         tree_parts.append(self._model_assumption_html())
-        rendered_nodes_html = []
         visible = None if include_hidden else set(self.catalogue_model_ids())
-        for family in self._tree_data:
-            rendered_nodes_html.append(self._render_node(family, is_family=True, visible=visible))
+        families = self._installed_branches(self._tree_data) if installed_only else self._tree_data
         tree_parts.append("<div class='ckpt-tree'>")
-        tree_parts.extend(rendered_nodes_html)
+        tree_parts.extend(self._render_node(family, expanded=expanded, visible=visible) for family in families)
+        if not families:
+            tree_parts.append("<div class='ckpt-muted'>No models installed.</div>")
         tree_parts.append("</div></div></div></div>")
         return "".join(tree_parts)
 
@@ -2337,15 +2387,15 @@ class modelsManagerPlugin(WAN2GPPlugin):
         errors_html = "<br>".join(html.escape(err) for err in self._errors[:10])
         return f"<div class='ckpt-errors'>{errors_html}</div>"
 
-    def _build_filtered_tree_html(self, filter_text, include_hidden=False):
+    def _build_filtered_tree_html(self, filter_text, include_hidden=False, installed_only=True, expanded=()):
         query = str(filter_text).strip()
-        self._current_tree_mode = "filtered"
-        self._current_filter_text = query
         query_lower = query.casefold()
         visible = None if include_hidden else set(self.catalogue_model_ids())
         matches = []
         for node_id, info in self._node_map.items():
             if info.get("type") != "model":
+                continue
+            if installed_only and not self._is_installed(info):
                 continue
             model_types = list(info.get("models", set()))
             if len(model_types) != 1:
@@ -2401,7 +2451,7 @@ class modelsManagerPlugin(WAN2GPPlugin):
                 "type": "model",
                 "children": variant_children,
             }
-            parts.append(self._render_node(model_node))
+            parts.append(self._render_node(model_node, expanded=expanded, visible=visible))
         parts.extend(["</div></div></div></div>"])
         return "".join(parts)
 
@@ -2432,7 +2482,7 @@ class modelsManagerPlugin(WAN2GPPlugin):
             f"{drive_html}</div>"
         )
 
-    def _render_node(self, node, is_family=False, native_expand=False, visible=None):
+    def _render_node(self, node, expanded=(), native_expand=False, visible=None):
         node_id = node["id"]
         info = self._node_map.get(node_id, {})
         if visible is not None and info["models"].isdisjoint(visible):
@@ -2464,11 +2514,11 @@ class modelsManagerPlugin(WAN2GPPlugin):
         )
         if children:
             node_id_attr = html.escape(node_id, quote=True)
-            is_open = node_id in self._expanded_nodes
+            is_open = node_id in expanded
             open_attr = " open" if is_open else ""
             child_html = ""
             if is_open or native_expand:
-                child_html = "".join(self._render_node(child, native_expand=native_expand, visible=visible) for child in children)
+                child_html = "".join(self._render_node(child, expanded=expanded, native_expand=native_expand, visible=visible) for child in children)
             click = "" if native_expand else " onclick='handlemodelSummaryClick(event, this);'"
             return (
                 f"<details class='ckpt-node' data-node-id=\"{node_id_attr}\"{open_attr}>"
@@ -2541,8 +2591,9 @@ class modelsManagerPlugin(WAN2GPPlugin):
                 f"<button class='ckpt-action-btn ckpt-view-btn' data-node-id=\"{node_id_attr}\" onclick='event.preventDefault(); event.stopPropagation(); handlemodelAction(this, \"view\");'>View</button>"
             )
         if show_delete_button and allow_delete:
+            reuse_attr = ' data-system-reuse="1"' if self._node_map[node_id]["system_reuse"] else ""
             action_buttons.append(
-                f"<button class='ckpt-action-btn ckpt-delete' data-node-id=\"{node_id_attr}\" data-node-label=\"{label_attr}\" data-exclusive-size=\"{exclusive_label}\" data-total-size=\"{total_label}\" onclick='event.preventDefault(); event.stopPropagation(); handlemodelAction(this, \"delete\");'>Delete</button>"
+                f"<button class='ckpt-action-btn ckpt-delete' data-node-id=\"{node_id_attr}\" data-node-label=\"{label_attr}\" data-exclusive-size=\"{exclusive_label}\" data-total-size=\"{total_label}\"{reuse_attr} onclick='event.preventDefault(); event.stopPropagation(); handlemodelAction(this, \"delete\");'>Delete</button>"
             )
         actions_html = f"<div class='ckpt-actions'>{''.join(action_buttons)}</div>"
         return (
@@ -2578,11 +2629,9 @@ class modelsManagerPlugin(WAN2GPPlugin):
 
         files = sorted(node["files"])
         shared_set = node["shared_files"]
-        exclude_models = node["models"] if len(node["models"]) == 1 else ()
-
         shared_info = {}
         for path in shared_set:
-            shared_labels = self._shared_model_labels(path, exclude_models=exclude_models, node_id=node_id)
+            shared_labels = self._shared_model_labels(path, exclude_models=node["models"], node_id=node_id)
             if not shared_labels:
                 shared_labels = ["Shared with another model"]
             shared_info[path] = shared_labels

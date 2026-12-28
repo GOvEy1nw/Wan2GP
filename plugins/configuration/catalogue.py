@@ -79,7 +79,7 @@ def preview(deps, config, hidden):
     deps = replace(deps, server_config={**config, model_dropdowns.HIDDEN_MODEL_TYPES: hidden})
     rows = model_dropdowns.get_catalogue_model_types(deps)
     visible = model_dropdowns.get_dropdown_model_types(deps)
-    tree = model_dropdowns.create_models_selector_hierarchy(deps, rows)
+    tree = model_dropdowns.create_models_selector_hierarchy(deps, rows, group_by_output=True)
     tree["compact_selection"] = True
     counts = f"{len(visible)} of {len(rows)} models visible"
     if not visible:

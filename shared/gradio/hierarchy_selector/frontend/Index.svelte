@@ -4,6 +4,7 @@
 <script>
 	import { onDestroy, onMount, tick } from "svelte";
 	import TreeNodes from "./TreeNodes.svelte";
+	import ItemHelp from "./ItemHelp.svelte";
 
 	export let elem_id = "";
 	export let elem_classes = [];
@@ -37,6 +38,7 @@
 	let draggedIndex = null;
 	let dragOverIndex = null;
 	let itemLabels = {};
+	let itemHelp = {};
 	let ancestorsByValue = {};
 	let folderValues = new Set();
 	let membersByFolder = {};
@@ -52,7 +54,7 @@
 	$: compactSelection = hierarchy?.compact_selection === true;
 	$: normalizedHierarchy = normalizeHierarchy(hierarchy, sort_hierarchy);
 	$: breadcrumbMode = display_mode === "breadcrumb";
-	$: itemLabels = collectLabels(normalizedHierarchy, breadcrumbMode, breadcrumb_separator);
+	$: ({ itemLabels, itemHelp } = collectLabels(normalizedHierarchy, breadcrumbMode, breadcrumb_separator));
 	$: flatItems = flattenItems(normalizedHierarchy, breadcrumbMode, breadcrumb_separator);
 	$: ({ ancestorsByValue, folderValues, membersByFolder, leafValues } = collectFolderSelection(normalizedHierarchy));
 	$: checkedLeaves = compactSelection ? new Set(selectedValue) : null;
@@ -135,9 +137,12 @@
 	}
 
 	function collectLabels(root, _breadcrumbMode, _breadcrumbSeparator) {
-		const labels = {};
+		const labels = Object.create(null), help = Object.create(null);
 		function visit(folder, folderPath = "") {
-			for (const item of folder.items || []) labels[valueForItem(item)] = displayLabelForItem(item, folderPath);
+			for (const item of folder.items || []) {
+				labels[valueForItem(item)] = displayLabelForItem(item, folderPath);
+				if (item.help_id) help[valueForItem(item)] = item.help_id;
+			}
 			for (const child of folder.folders || []) {
 				const childPath = folderPathForFolder(child, folderPath);
 				if (valueForFolder(child)) labels[valueForFolder(child)] = displayLabelForPath(childPath);
@@ -145,7 +150,7 @@
 			}
 		}
 		visit(root);
-		return labels;
+		return { itemLabels: labels, itemHelp: help };
 	}
 
 	function collectFolderSelection(root) {
@@ -355,7 +360,8 @@
 		const preferredHeight = autoPanelHeight ? contentHeight : panelHeight;
 		const spaceAbove = rect.top - viewportPadding - panelGap;
 		const spaceBelow = window.innerHeight - rect.bottom - viewportPadding - panelGap;
-		const placeBelow = spaceAbove < preferredHeight && spaceBelow > spaceAbove;
+		// Expanding a section can multiply the list height. Keep the menu on the roomier side.
+		const placeBelow = spaceBelow > spaceAbove && (normalizedHierarchy.folders[0]?.section || spaceAbove < preferredHeight);
 		const availableHeight = Math.max(rowHeight + panelPadding, placeBelow ? spaceBelow : spaceAbove);
 		const actualHeight = Math.min(preferredHeight, availableHeight);
 		const top = placeBelow ? rect.bottom + panelGap : Math.max(viewportPadding, rect.top - actualHeight - panelGap);
@@ -474,7 +480,7 @@
 	<div id={elem_id} bind:this={rootEl} class={classes} style={style}>
 		<div class="hierarchy-selector-field">
 			{#if show_label && label}
-				<span class="hierarchy-selector-label">{label}</span>
+				<span class="hierarchy-selector-label" data-testid="block-info">{label}</span>
 			{/if}
 			<div
 				class="hierarchy-selector-input"
@@ -514,6 +520,9 @@
 								</svg>
 							{/if}
 							<span class="hierarchy-selector-chip-text">{displayValue(selected)}</span>
+							{#if itemHelp[selected]}
+								<ItemHelp popup={itemHelp[selected]} name={displayValue(selected)} {closePanel} />
+							{/if}
 							<button type="button" class="hierarchy-selector-remove" aria-label="Remove" on:click|stopPropagation={() => removeValue(index)}>x</button>
 						</span>
 					{/each}
@@ -559,6 +568,7 @@
 										role="button"
 										tabindex="0"
 										aria-pressed={partial ? "mixed" : Boolean(selected)}
+										aria-label={item.help_id ? item.search_display : undefined}
 										on:click={() => toggleEntry(item, covered)}
 										on:keydown={(event) => {
 											if (event.key === "Enter" || event.key === " ") {
@@ -583,10 +593,14 @@
 											{/if}
 										</svg>
 										{#if breadcrumbMode}
-											<span class="hierarchy-search-label hierarchy-search-name">{item.search_display}</span>
+											<span class="hierarchy-search-label hierarchy-search-name">
+												<span>{item.search_display}</span>
+												{#if item.help_id}<ItemHelp popup={item.help_id} name={labelForItem(item)} {closePanel} />{/if}
+											</span>
 										{:else}
 											<span class="hierarchy-search-label">
 												<span class="hierarchy-search-name">{labelForItem(item)}</span>
+												{#if item.help_id}<ItemHelp popup={item.help_id} name={labelForItem(item)} {closePanel} />{/if}
 												{#if item.search_path}
 													<span class="hierarchy-search-path"> [{item.search_path}]</span>
 												{/if}
@@ -598,7 +612,7 @@
 								<div class="hierarchy-search-empty">{search_empty_label}</div>
 							{/if}
 						{:else}
-							<TreeNodes folders={normalizedHierarchy.folders || []} items={normalizedHierarchy.items || []} depth={0} {expanded} value={selectedValue} {checkedLeaves} {folderStates} {checkboxes} {toggleItem} {toggleFolder} {toggleFolderSelection} {valueForItem} {valueForFolder} {labelForItem} />
+							<TreeNodes folders={normalizedHierarchy.folders || []} items={normalizedHierarchy.items || []} depth={0} {expanded} value={selectedValue} {checkedLeaves} {folderStates} {checkboxes} {toggleItem} {toggleFolder} {toggleFolderSelection} {valueForItem} {valueForFolder} {labelForItem} {closePanel} />
 						{/if}
 					</div>
 				</div>

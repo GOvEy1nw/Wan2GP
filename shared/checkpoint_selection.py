@@ -360,12 +360,13 @@ def legacy_model_filename(model_type: str, definitions: Mapping[str, Mapping[str
                           quantization: str = "int8", dtype_policy: str = "", module_type=None,
                           submodel_no: int = 1, URLs=None, stack: Sequence[str] = (), model_def=None,
                           *, dtype_resolver: Callable[[str, str], str],
-                          tokens: Mapping[str, Sequence[str]], module_resolver=None) -> str:
+                          tokens: Mapping[str, Sequence[str]], module_resolver=None, format_selector=None) -> str:
     """Pure legacy adapter; caller supplies resolved modules, dtype and MMGP tokens.
 
     Keep save_quantized/auto_quantize handling in the existing execution adapter.
     Unknown IDs and absent components return the legacy empty string.
     """
+    definition = model_def
     if URLs is not None:
         pass
     elif module_type is not None:
@@ -386,10 +387,14 @@ def legacy_model_filename(model_type: str, definitions: Mapping[str, Mapping[str
             return legacy_model_filename(URLs, definitions, quantization, dtype_policy,
                                          submodel_no=submodel_no, stack=(*stack, URLs),
                                          dtype_resolver=dtype_resolver, tokens=tokens,
-                                         module_resolver=module_resolver)
+                                         module_resolver=module_resolver, format_selector=format_selector)
     choices = URLs if isinstance(URLs, list) else [URLs]
     if not choices:
         return ""
+    if format_selector is not None and len(choices) > 1:
+        selected = format_selector(choices, quantization, definition)
+        if selected is not None:
+            return selected
     return select_legacy_filename(choices, quantization, dtype_resolver(model_type, dtype_policy), tokens)
 
 

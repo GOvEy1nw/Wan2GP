@@ -104,6 +104,7 @@ def test_publishing_routes_only_interactive_previews(tmp_path, mode, host_kind):
                 _artifacts_by_client_id={}, _missing_output_since={},
                 _logged_missing_output_client_ids=set(), _gen=gen, _session=session,
                 _wgp=SimpleNamespace(get_processed_queue=queue),
+                _inline_item_matches_client_id=WebUIQueueProbe._inline_item_matches_client_id,
                 _find_outputs_for_client=lambda *a: [], _publish=lambda *a: None,
             )
             WebUIQueueProbe._check_outputs(probe, [])

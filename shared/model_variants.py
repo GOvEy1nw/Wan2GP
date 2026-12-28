@@ -2,9 +2,9 @@
 """Hardware and format preferences for discovery. Every row still names a real model."""
 from collections import defaultdict
 from dataclasses import dataclass
-import os
 
 from shared.checkpoint_selection import format_rank
+from shared.utils import checkpoint_quantization
 
 # Only group alternate representations of the same workflow. Architecture and
 # shared URLs also link unrelated revisions, accelerators and fine-tunes.
@@ -46,8 +46,7 @@ def _primary_formats(model_id, registry):
     formats = []
     for url in urls or ():
         if isinstance(url, str):
-            name = os.path.basename(url).lower()
-            formats.append(next((tag for tag in ("nvfp4", "w4a8", "int8", "fp8") if tag in name), "bf16"))
+            formats.append(checkpoint_quantization.format_of(url))
     return tuple(dict.fromkeys(formats))
 
 
@@ -104,6 +103,9 @@ def compatible_ids(ids, index, cuda_major):
 def inline_precision(variant, mode, quantization):
     """Select the existing precision setting for a model with multiple primary URLs."""
     if not variant or len(variant.encodings) < 2 or mode not in ("quality", "memory"):
+        return None
+    # Consolidated Q4 rows use the configured hardware preference unless explicitly overridden.
+    if set(variant.encodings).issubset(checkpoint_quantization.Q4_FORMATS):
         return None
     return min(variant.encodings, key=lambda encoding: format_rank(encoding, mode, quantization))
 

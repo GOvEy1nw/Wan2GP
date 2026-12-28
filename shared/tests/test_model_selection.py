@@ -45,6 +45,14 @@ class ModelSelectionTests(unittest.TestCase):
             spec.loader.exec_module(self.helpers)
         self.helpers.get_model_download_status_maps = lambda *args: ({}, {})
 
+    def test_catalogue_defers_consolidated_q4_to_hardware_preference(self):
+        from shared import model_variants
+        registry = {"model": {"URLs": ["model_w4a4.safetensors", "model_nvfp4.safetensors", "model_w4a8.safetensors"]}}
+        variant = model_variants.build_index(registry, set(registry))["model"]
+        self.assertEqual(variant.encodings, ("w4a4", "nvfp4", "w4a8"))
+        for mode in ("memory", "quality"):
+            self.assertIsNone(model_variants.inline_precision(variant, mode, "int8"))
+
     def test_old_folder_selection_is_expanded_once(self):
         deps = make_deps()
         family = lambda mid, for_ui=False: "wan2_2" if for_ui and mid == "wan_finetune" else model_family(mid)
