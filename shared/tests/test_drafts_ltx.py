@@ -56,6 +56,8 @@ def pipeline(family, monkeypatch):
         shape = kw["output_shape"]
         events.append(("denoise", shape.height, shape.width))
         video = kw.get("initial_video_latent")
+        if isinstance(video, list):
+            video = video.pop()
         if video is not None:
             events.append(("refine", kw["sigmas"].tolist(), kw["freeze_audio"], float(kw["audio_noise_scale"])))
         if video is None:

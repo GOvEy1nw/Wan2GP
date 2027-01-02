@@ -432,6 +432,7 @@ def _pil_to_video(image):
 
 class MiniMaxH3Pipeline:
     refinement_api = "masked_video_sigma_v1"
+    yimu = False
 
     def __init__(self, transformer, text_encoder, video_vae, audio_vae, latent_upscaler=None, reference_mode=False, audio_only=False, dtype=torch.bfloat16, fixed_prompt=None, image_model=None, remake_mode=None):
         self.dwd_lora = None  # pi-H3 DWD: the URL of its built-in LoRA (handler)
@@ -947,7 +948,7 @@ class MiniMaxH3Pipeline:
             from .drafts import _error, restore
             if draft_mode not in ("create", "finalize", "preview"):
                 _error("draft_unsupported", "Unknown H3 draft mode")
-            if (int(guide_phases) != 2 or self.world is not None or self.audio_only or self.image_model or self.source_edit
+            if (self.yimu or int(guide_phases) != 2 or self.world is not None or self.audio_only or self.image_model or self.source_edit
                     or self.transformer.control_layers or self.transformer.dwd_head is not None or self.vae.upsampling
                     or image_mode or refinement_mode or prefix_frames_count or overlapped_latents is not None
                     or frames_to_inject or input_masks is not None or outpainting_dims is not None or starting_sigma is not None
@@ -965,6 +966,13 @@ class MiniMaxH3Pipeline:
                 if not draft_style:
                     loras_slists = draft_state["loras_slists"]
                 input_prompt = draft_state["input_prompt"]
+        if self.yimu:
+            from .yimu import generate
+            self._set_interrupt_state()
+            self._check_abort()
+            self._configure_tiling(VAE_tile_size)
+            return generate(self, input_prompt, input_ref_images[0], audio_guide, frame_num, height, width, seed,
+                            custom_settings or {}, callback, set_progress_status)
         if self.world is not None and not world_segment:  # a world model: its prompt's segments, or an exploration (world.H3World)
             return self.world.generate(input_prompt, input_custom, world_output, image_start, frame_num, height, width, seed, callback,
                                        {"sampling_steps": sampling_steps, "VAE_tile_size": VAE_tile_size, "set_progress_status": set_progress_status, "attention_sparsity": attention_sparsity, "loras_slists": loras_slists,

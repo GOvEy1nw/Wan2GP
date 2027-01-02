@@ -29,9 +29,10 @@ from .runtime import EnvironmentService, ensure_pip
 from .server_probe import require_free_port, wait_for_server
 from .sources import OFFICIAL_REPOSITORY, VERSION_FILE, cached_download_release, list_versions, remote_catalog, version_metadata
 from .state import InstallError, InstallationLock, inside, plain_path, read_json
-from .transactions import TransactionEngine, active_operation, identifier, prepare_transaction, read_installation, version_history
+from .transactions import TransactionEngine, active_operation, identifier, inspect_owned_source, prepare_transaction, read_installation, version_history
 from .uv import UvRuntime
 from .version import local_version
+from .windows_git import manager_git
 
 
 PROTOCOL = 1
@@ -159,7 +160,9 @@ def run_action(action, args, data, runtime, cancelled, emit, request_id):
             root = plan["installation_root"] if plan else args["root"]
             runtime = UvRuntime(runtime.executable, runtime.data_directory, runtime.offline, runtime.base_python,
                                 cache_directory=inside(root, ".manager/cache/uv"))
-        result = _run_action(action, args, data, runtime, cancelled, emit, request_id, preview, plan)
+        runner = ProcessRunner(data / "logs" / (request_id + ".log"), cancelled=cancelled.is_set, events=emit)
+        with manager_git(action, args, data, runtime, runner, plan):
+            result = _run_action(action, args, data, runtime, cancelled, emit, request_id, preview, plan, runner)
     except Exception:
         if action == "preview":
             discard_preview(data, preview, emit)
@@ -169,8 +172,7 @@ def run_action(action, args, data, runtime, cancelled, emit, request_id):
     return result
 
 
-def _run_action(action, args, data, runtime, cancelled, emit, request_id, preview, plan):
-    runner = ProcessRunner(data / "logs" / (request_id + ".log"), cancelled=cancelled.is_set, events=emit)
+def _run_action(action, args, data, runtime, cancelled, emit, request_id, preview, plan, runner):
     preferences = data / "preferences.json"
     settings = read_json(preferences) if action in ("preview", "apply", "environment_usage", "manager_storage", "remove_version") and preferences.exists() else {}
     kernel_options = {"kernel_updates": settings.get("update_kernel_wheels", True), "registrations": settings.get("installations", [])}
@@ -250,7 +252,18 @@ def _run_action(action, args, data, runtime, cancelled, emit, request_id, previe
                 if existing["pending_operation"]:
                     raise InstallError("recovery_required", "Recover the interrupted Conda update first")
                 conda_transactions.git_state(plain_path(args["root"]), runner)
-        if operation == "rollback":
+        source_check = None
+        needs_repair = False
+        if existing and existing["ownership"] == "managed" and operation in ("update", "switch-version", "repair"):
+            source_check = inspect_owned_source(args["root"], emit=emit, check_cancelled=runner.check_cancelled)
+            _, manifest, observed = source_check
+            needs_repair = operation != "repair" and observed != manifest["files"]
+        if needs_repair or (operation == "repair" and args.get("source_only")):
+            if source_check is None:
+                raise InstallError("not_managed", "Only Manager installations can restore cached source files")
+            plan = prepare_transaction(args["root"], operation="repair", source_check=source_check, review_edits=True,
+                                       emit=emit, check_cancelled=runner.check_cancelled)
+        elif operation == "rollback":
             options = {"operation": "rollback", "checkpoint": args["checkpoint"], "restore_kernels": args.get("restore_kernels", True)}
             plan = conda_engine.prepare(args["root"], **options) if is_conda else prepare_transaction(args["root"], **options, emit=emit, check_cancelled=runner.check_cancelled)
         else:
@@ -292,11 +305,15 @@ def _run_action(action, args, data, runtime, cancelled, emit, request_id, previe
                 commit = args.get("commit") or conda_transactions.git(plain_path(repository), runner, "rev-parse", "HEAD")
                 plan = conda_engine.prepare(args["root"], python=existing["python"], release=release, resolution=preview / "resolution", repository=repository, commit=commit, operation=operation, environment_policy=policy)
             else:
-                plan = prepare_transaction(args["root"], release, preview / "resolution", operation=operation, environment_policy=policy, emit=emit, check_cancelled=runner.check_cancelled, environment_service=service, **kernel_options)
+                plan = prepare_transaction(args["root"], release, preview / "resolution", operation=operation, environment_policy=policy,
+                                           emit=emit, check_cancelled=runner.check_cancelled, environment_service=service,
+                                           source_check=source_check, review_edits=operation == "repair", **kernel_options)
         save_preview(data, preview, plan)
-        return {"preview_id": request_id, "plan": plan}
+        return {"preview_id": request_id, "plan": plan, "needs_repair": needs_repair}
     if action == "apply":
-        outcome = conda_engine.apply(plan) if plan.get("backend") == "conda" else engine.apply(plan)
+        restore = plan["operation"] == "repair" and (settings.get("restore_modified_on_repair") is True
+                                                    or args.get("restore_modified") == args["preview_id"])
+        outcome = conda_engine.apply(plan) if plan.get("backend") == "conda" else engine.apply(plan, restore_modified=restore)
         if outcome["status"] == "succeeded":
             # Activation and its validation are committed. A cleanup problem
             # must never turn a successful update into a failed installation.

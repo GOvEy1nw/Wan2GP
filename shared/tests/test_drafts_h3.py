@@ -94,6 +94,7 @@ class Transformer:
 
 
 class Pipeline:
+    yimu = False
     world = image_model = fixed_prompt = remake_mode = None
     audio_only = source_edit = h3_image = ptd = recycle_latents = False
     _phase_2_loras = None
