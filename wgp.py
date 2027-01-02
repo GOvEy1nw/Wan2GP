@@ -58,7 +58,7 @@ import time
 import threading
 from functools import lru_cache, partial, wraps
 from shared.utils.download_progress import DownloadCancelled, check_download_cancelled
-from shared.utils.download import DownloadError, generation_downloads, _offline
+from shared.utils.download import DownloadError, generation_downloads, is_offline
 from shared.utils.media_control import MediaProcessingAborted, controlled_model_loading, media_abort_requested
 from shared.utils.default_device import call_with_default_device
 from shared.gradio import metadata_events
@@ -4796,7 +4796,7 @@ def resolve_checkpoint_choice(model_type, *, config=None, overrides=None, config
     try:
         return checkpoint_runtime.choose(group, model_type, config, overrides or {}, dtype, inspect_member, capabilities=_checkpoint_capabilities(model_type),
                                          option=option, record=record, profile=profile, config_id=config_id,
-                                         offline=_offline() if offline is None else offline)
+                                         offline=is_offline() if offline is None else offline)
     except checkpoint_selection.SelectionError as error:
         if error.code == "incompatible" and not option and record is None:
             return None
@@ -4846,7 +4846,7 @@ def catalogue_details(model_type, *, eligible=None, option=None, config_id="", o
     except ValueError as error:
         if option:
             raise
-        result.update(reason=str(error), reason_code="offline_missing" if _offline() else "incompatible")
+        result.update(reason=str(error), reason_code="offline_missing" if is_offline() else "incompatible")
         choice = resolve_checkpoint_choice(model_type, overrides=overrides, config_id=config_id, offline=False)
     if choice:
         decision, candidates, snapshot = choice
